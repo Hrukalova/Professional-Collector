@@ -9,3 +9,15 @@
 3. Запусти `npm run dev` и открой [http://127.0.0.1:5173](http://127.0.0.1:5173). Войди тестовым аккаунтом Supabase.
 
 Схема данных и настройки восстановления пароля описаны в [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Локальные тесты
+
+Установи Microsoft Edge и зависимости (`npm ci`). В PowerShell запусти Vite с тестовыми параметрами Supabase.
+
+```powershell
+$env:VITE_SUPABASE_URL = 'http://127.0.0.1:5189'
+$env:VITE_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_test_fixture'
+npm run dev -- --strictPort
+```
+
+Оставь Vite на порту 5173 и в другом терминале выполни `npm test`. Браузерные фикстуры перехватывают запросы Supabase и генерации. Серверные тесты подменяют `fetch` для Supabase, Redis и Groq. Для прогона достаточно тестовых значений.
