@@ -1,0 +1,109 @@
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Tests and build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      VITE_SUPABASE_URL: http://127.0.0.1:5189
+      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_test_fixture
+      GROQ_API_KEY: pc-ci-groq-placeholder
+      UPSTASH_REDIS_REST_URL: http://127.0.0.1:5189/pc-ci-redis-placeholder
+      UPSTASH_REDIS_REST_TOKEN: pc-ci-redis-token-placeholder
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Run Playwright in Microsoft Edge
+        shell: pwsh
+        run: |
+          $vite = Start-Process -FilePath (Get-Command node.exe).Source -WindowStyle Hidden -PassThru `
+            -ArgumentList @('node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--strictPort')
+          try {
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 60 -and !$vite.HasExited; $attempt++) {
+              try {
+                $response = Invoke-WebRequest -Uri 'http://127.0.0.1:5173/' -TimeoutSec 2
+                if ($response.StatusCode -eq 200) {
+                  $ready = $true
+                  break
+                }
+              } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            if (!$ready -or $vite.HasExited) { throw 'Vite did not start on port 5173.' }
+
+            npm test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if (!$vite.HasExited) { Stop-Process -Id $vite.Id }
+          }
+      - run: npm run build
+      - name: Check client output for server-only values
+        shell: pwsh
+        run: |
+          $files = (Get-ChildItem -LiteralPath 'dist' -Recurse -File).FullName
+          $serverValues = @($env:GROQ_API_KEY, $env:UPSTASH_REDIS_REST_URL, $env:UPSTASH_REDIS_REST_TOKEN)
+          if (Select-String -LiteralPath $files -SimpleMatch -Pattern $serverValues -Quiet) {
+            throw 'A server-only test value was found in the client build.'
+          }
+
+  deploy:
+    name: Deploy production to Vercel
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: vercel-production
+      cancel-in-progress: false
+    env:
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install Vercel CLI
+        run: npm install --global vercel@68.9.0
+      - name: Pull production settings
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          : "${VERCEL_TOKEN:?Set the production environment secret VERCEL_TOKEN in GitHub}"
+          : "${VERCEL_ORG_ID:?Set the production environment variable VERCEL_ORG_ID in GitHub}"
+          : "${VERCEL_PROJECT_ID:?Set the production environment variable VERCEL_PROJECT_ID in GitHub}"
+          vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+      - name: Build for Vercel
+        run: vercel build --prod
+      - name: Deploy prebuilt output
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo 'Production deployment skipped because main has advanced.'
+            exit 0
+          fi
+          vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"
