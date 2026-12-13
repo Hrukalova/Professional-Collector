@@ -49,4 +49,41 @@ Workflow [CI/CD](.github/workflows/ci-cd.yml) запускается для pull
 1. В Vercel открой **Account Settings → Tokens** и создай токен для scope нужного проекта. **Project ID** доступен в **Project → Settings → General**. **Team ID** доступен в **Team → Settings → General**. Для любого scope можно получить точную пару `orgId` и `projectId` из игнорируемого файла `.vercel/project.json` после `npx vercel@68.9.0 link --project professional-collector`. [Токены Vercel](https://vercel.com/docs/cli#authentication) · [Project ID](https://vercel.com/docs/project-configuration/general-settings#project-id)
 2. В GitHub открой **Repository → Settings → Environments → New environment** и создай `production`. В **Deployment branches and tags** выбери **Selected branches and tags** и добавь правило для ветки `main`. В **Environment secrets** добавь `VERCEL_TOKEN`. В **Environment variables** добавь `VERCEL_ORG_ID` и `VERCEL_PROJECT_ID`. Значения для Supabase, Groq и Upstash задаются в Vercel. [.env-файлы](.gitignore) и каталог `.vercel/` игнорируются. [GitHub Deployment Environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 3. В **GitHub → Settings → Branches** добавь для `main` правило **Require status checks to pass before merging** и выбери **Tests and build**, когда проверка появится после первого прогона. Проверь, что файлы двух новых наборов тестов входят в изменение, которое попадёт в `main`.
-4. После первого push в `main` открой **GitHub → Actions → CI/CD** и проверь, что оба задания завершились успешно и относятся к нужному коммиту. В **Vercel → Project → Deployments** проверь статус **Ready**, окружение **Production** и назначенный домен. Публичный smoke-тест и проверка реальных аккаунтов проводятся отдельно.
+4. После первого push в `main` открой **GitHub → Actions → CI/CD** и проверь задания проверки, выпуска и **Production smoke** для нужного коммита. В **Vercel → Project → Deployments** проверь статус **Ready**, окружение **Production** и назначенный домен.
+
+### Smoke-тест production
+
+Создай отдельный тестовый аккаунт с подтверждённым email и один кейс **PC Smoke Case** с тегом `pc-smoke`, ролью «Разработчик» и непустыми действиями и результатом. Например, «Сверстал страницу и добавил форму обратной связи.» и «Подготовил прототип к защите проекта.». Другие кейсы этого аккаунта не должны иметь тег `pc-smoke`.
+
+В GitHub Environment `production` добавь Secrets `SMOKE_TEST_EMAIL`, `SMOKE_TEST_PASSWORD` и Variable `SMOKE_BASE_URL` с постоянным HTTPS-адресом сайта. Сохрани существующие `VERCEL_TOKEN`, `VERCEL_ORG_ID` и `VERCEL_PROJECT_ID`.
+
+Для ручных проверок создай в корне игнорируемый файл `.env.acceptance.local` и заполни значения в редакторе. Для RLS используй только публичный ключ Supabase и два выделенных аккаунта без заполненных профилей. Учётные данные RLS нужны только при локальном запуске.
+
+```dotenv
+SMOKE_BASE_URL=https://professional-collector.vercel.app
+SMOKE_TEST_EMAIL=
+SMOKE_TEST_PASSWORD=
+RLS_SUPABASE_URL=
+RLS_SUPABASE_PUBLIC_KEY=
+RLS_TEST_A_EMAIL=
+RLS_TEST_A_PASSWORD=
+RLS_TEST_B_EMAIL=
+RLS_TEST_B_PASSWORD=
+```
+
+Запусти из корня проекта на Node.js 24:
+
+```powershell
+npm ci
+node --env-file=.env.acceptance.local ./node_modules/@playwright/test/cli.js test --config playwright.smoke.config.js
+node --env-file=.env.acceptance.local scripts/check-rls.js
+```
+
+Тест использует установленный Edge, реальный вход, один предпросмотр с двумя запросами ИИ, один DOCX и проверку истории после перезагрузки. Он удаляет созданную им запись с правами тестового аккаунта. При прерывании процесса или ошибке очистки проверь историю этого аккаунта и удали только оставшиеся записи с префиксом `PC smoke`. Не запускай тест одновременно вручную и в CI. После `429` дождись истечения лимита. Автоматических повторов и публикации артефактов теста нет.
+
+### Ручная приёмка и схема БД
+
+- В отдельных профилях браузера войди двумя тестовыми аккаунтами. Создай уникальный кейс и скачай резюме в первом аккаунте. Проверь после перезагрузки профиль, кейс и историю первого аккаунта, затем убедись, что второй аккаунт видит только свои данные. Отдельно в тестовом Supabase проверь запрет прямых операций с чужими строками и доступа без сессии.
+- Скрипт RLS создаёт свои вымышленные строки в `profiles`, `cases` и `resumes` для двух аккаунтов. Он проверяет запрет чтения, изменения и удаления в обе стороны и перечитывает строки как владелец. Скрипт использует INSERT и остановится при уже существующем профиле. Очистка фильтруется по владельцу и уникальному маркеру текущего запуска. При прерывании проверь выделенные аккаунты на оставшиеся записи с префиксом `PC RLS`.
+- Запроси письмо с production-домена, открой ссылку на `/update-password`, смени пароль и проверь вход новым и отказ старому. Повторно открой использованную ссылку, проверь прямой переход без recovery-сессии и убедись, что локальные redirect URL сохранены.
+- [supabase/schema.sql](supabase/schema.sql) описывает исходную схему для пустой БД. Для существующего проекта сначала сравни таблицы, grants и политики. Файл не является миграцией поверх уже созданных таблиц.
