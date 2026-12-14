@@ -137,3 +137,32 @@ jobs:
           SMOKE_TEST_EMAIL: ${{ secrets.SMOKE_TEST_EMAIL }}
           SMOKE_TEST_PASSWORD: ${{ secrets.SMOKE_TEST_PASSWORD }}
         run: npx playwright test --config playwright.smoke.config.js
+      - name: Read safe proxy diagnostics
+        if: failure()
+        continue-on-error: true
+        shell: pwsh
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+        run: |
+          $entries = npx.cmd --yes vercel@68.9.0 logs runtime --project "$env:VERCEL_PROJECT_ID" --scope "$env:VERCEL_ORG_ID" --environment production --since 10m --query resume_draft_failure --limit 20 --json --token "$env:VERCEL_TOKEN" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning 'Could not query Vercel Runtime Logs.'
+            return
+          }
+          $found = $false
+          foreach ($entry in $entries) {
+            $record = $entry | ConvertFrom-Json -ErrorAction SilentlyContinue
+            $message = $record.data.message
+            if ($message -notmatch '^resume_draft_failure\s+(\{.*\})\s*$') { continue }
+            $details = $Matches[1] | ConvertFrom-Json -ErrorAction SilentlyContinue
+            if ($details.stage -notin @('configuration', 'supabase_auth', 'redis', 'groq')) { continue }
+            if ($details.reason -notin @('missing_or_placeholder', 'upstream_http', 'missing_client_ip', 'invalid_quota_result', 'timeout', 'request_or_response_failed')) { continue }
+            $found = $true
+            $status = $details.upstreamStatus
+            if ($status -notmatch '^[1-5][0-9]{2}$') { $status = '-' }
+            $settings = @($details.settings | Where-Object { $_ -cin @('VITE_SUPABASE_URL', 'supabasePublicKey', 'GROQ_API_KEY', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN') }) -join ','
+            "Proxy stage=$($details.stage) reason=$($details.reason) upstream_http=$status settings=$settings"
+          }
+          if (!$found) { Write-Warning 'No matching proxy diagnostic entries in Vercel Runtime Logs.' }
