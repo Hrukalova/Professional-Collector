@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -88,8 +89,12 @@ export default function Profile({ profile, onSave, onDirty }) {
     event.preventDefault();
     if (saving) return;
     const { firstName, lastName, contacts, education, workExperience } = draft;
+    if (Object.keys(errors).length) {
+      flushSync(() => setSubmitted(true));
+      focusFormError(event.currentTarget, errors);
+      return;
+    }
     setSubmitted(true);
-    if (Object.keys(errors).length) { focusFormError(event.currentTarget, errors); return; }
     const trimEntries = entries => entries.map(entry => Object.fromEntries(
       Object.entries(entry).map(([key, value]) => [key, value.trim()])
     ));

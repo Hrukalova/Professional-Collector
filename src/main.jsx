@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import '@fontsource-variable/manrope';
@@ -110,9 +111,16 @@ function Workspace({ ownerId, initial, theme, setTheme, preferenceError }) {
     event.preventDefault();
     if (busy) return;
     const nextErrors = Object.fromEntries(Object.keys(blank()).map(name => [name, validateCaseField(name, form[name])]).filter(([, error]) => error));
+    if (Object.keys(nextErrors).length) {
+      flushSync(() => {
+        setCaseSubmitted(true);
+        setErrors(nextErrors);
+      });
+      focusFormError(event.currentTarget, nextErrors);
+      return;
+    }
     setCaseSubmitted(true);
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length) { focusFormError(event.currentTarget, nextErrors); return; }
     const now = new Date().toISOString();
     const evidenceUrl = normalizeUrl(form.evidenceUrl);
     const item = {

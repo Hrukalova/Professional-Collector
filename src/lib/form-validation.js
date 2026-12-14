@@ -39,12 +39,10 @@ export function emailError(value) {
 
 export function focusFormError(form, errors) {
   const keys = Object.keys(errors);
-  requestAnimationFrame(() => {
-    for (const key of (keys.length > 1 ? ['form-errors', ...keys] : keys)) {
-      const target = form.querySelector(`#${CSS.escape(key)}`);
-      if (target) { target.focus(); return; }
-    }
-  });
+  for (const key of (keys.length > 1 ? ['form-errors', ...keys] : keys)) {
+    const target = form.querySelector(`#${CSS.escape(key)}`);
+    if (target) { target.focus(); return; }
+  }
 }
 
 export function safeXmlText(value) {
