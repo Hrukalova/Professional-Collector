@@ -129,9 +129,10 @@ export function createResumeDraftHandler({
     return !value || value === '[SENSITIVE]';
   });
 
-  function unavailable(stage, reason, details = {}) {
+  function unavailable(stage, reason, details = {}, authenticated = false) {
     reportFailure({ stage, reason, ...details });
-    return reply(503, { error: 'unavailable' });
+    const diagnostic = [stage, reason, details.upstreamStatus].filter(Boolean).join('/');
+    return reply(503, { error: 'unavailable' }, authenticated ? { 'X-Resume-Proxy-Stage': diagnostic } : {});
   }
 
   return async function resumeDraft(request) {
@@ -176,7 +177,7 @@ export function createResumeDraftHandler({
       if (redisUrl && redisToken) {
         stage = 'redis';
         const ip = local ? 'local' : request.headers.get('x-vercel-forwarded-for')?.split(',')[0].trim();
-        if (!ip) return unavailable(stage, 'missing_client_ip');
+        if (!ip) return unavailable(stage, 'missing_client_ip', {}, true);
         const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip));
         const client = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
         const quota = await fetcher(redisUrl, {
@@ -186,9 +187,9 @@ export function createResumeDraftHandler({
             `pc:ai:user:${user.id}`, 80, 4, 6, 6, 86400, 60, 3600, 3600]),
           signal,
         });
-        if (!quota.ok) return unavailable(stage, 'upstream_http', { upstreamStatus: quota.status });
+        if (!quota.ok) return unavailable(stage, 'upstream_http', { upstreamStatus: quota.status }, true);
         const { result } = await quota.json();
-        if (!Number.isInteger(result) || result < 0) return unavailable(stage, 'invalid_quota_result');
+        if (!Number.isInteger(result) || result < 0) return unavailable(stage, 'invalid_quota_result', {}, true);
         if (result > 0) return limited(String(result));
       }
       stage = 'groq';
@@ -253,7 +254,7 @@ export function createResumeDraftHandler({
         reportFailure({ stage, reason: 'timeout' });
         return reply(504, { error: 'timeout' });
       }
-      if (stage !== 'groq') return unavailable(stage, 'request_or_response_failed');
+      if (stage !== 'groq') return unavailable(stage, 'request_or_response_failed', {}, stage === 'redis');
       reportFailure({ stage, reason: 'request_or_response_failed' });
       return reply(502, { error: 'provider_error' });
     }

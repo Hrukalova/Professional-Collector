@@ -94,6 +94,7 @@ test('Прокси возвращает 503 и не вызывает Groq при
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: 'unavailable' });
   expect(calls).toEqual([identityUrl, redisUrl]);
+  expect(response.headers.get('X-Resume-Proxy-Stage')).toBe('redis/upstream_http/503');
   expect(failures).toEqual([{ stage: 'redis', reason: 'upstream_http', upstreamStatus: 503 }]);
 });
 
@@ -103,6 +104,7 @@ test('Прокси сообщает имя переменной при загл�
 
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: 'unavailable' });
+  expect(response.headers.has('X-Resume-Proxy-Stage')).toBe(false);
   expect(calls).toEqual([]);
   expect(failures).toEqual([{
     stage: 'configuration', reason: 'missing_or_placeholder', settings: ['UPSTASH_REDIS_REST_TOKEN'],

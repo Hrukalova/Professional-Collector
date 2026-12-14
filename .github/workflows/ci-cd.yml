@@ -146,9 +146,16 @@ jobs:
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
         run: |
-          $entries = npx.cmd --yes vercel@68.9.0 logs runtime --project "$env:VERCEL_PROJECT_ID" --scope "$env:VERCEL_ORG_ID" --environment production --since 10m --query resume_draft_failure --limit 20 --json --token "$env:VERCEL_TOKEN" 2>$null
+          $entries = npx.cmd --yes vercel@68.9.0 logs runtime --project "$env:VERCEL_PROJECT_ID" --environment production --since 10m --query resume_draft_failure --limit 20 --json --token "$env:VERCEL_TOKEN" 2>&1
           if ($LASTEXITCODE -ne 0) {
-            Write-Warning 'Could not query Vercel Runtime Logs.'
+            $detail = $entries -join "`n"
+            if ($detail -match 'permission|forbidden|unauthorized|\b40[13]\b') {
+              Write-Warning 'Vercel Runtime Logs access denied.'
+            } elseif ($detail -match 'scope|project.+not found') {
+              Write-Warning 'Vercel Runtime Logs project or scope could not be resolved.'
+            } else {
+              Write-Warning 'Could not query Vercel Runtime Logs.'
+            }
             return
           }
           $found = $false
