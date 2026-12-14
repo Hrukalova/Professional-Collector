@@ -176,9 +176,11 @@ export function createResumeDraftHandler({
       if (typeof user.id !== 'string' || !user.id) return reply(401, { error: 'authentication_required' });
       if (redisUrl && redisToken) {
         stage = 'redis';
-        const ip = local ? 'local' : request.headers.get('x-vercel-forwarded-for')?.split(',')[0].trim();
-        if (!ip) return unavailable(stage, 'missing_client_ip', {}, true);
-        const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip));
+        const clientAddress = local ? 'local'
+          : request.headers.get('x-vercel-forwarded-for')?.split(',')[0].trim()
+            || request.headers.get('x-forwarded-for')?.split(',')[0].trim()
+            || 'unknown';
+        const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clientAddress));
         const client = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
         const quota = await fetcher(redisUrl, {
           method: 'POST',

@@ -50,7 +50,7 @@ test('Production: вход, генерация, DOCX и история посл�
       const requestId = response.headers()['x-vercel-id'];
       const suffix = /^[a-z0-9:.-]{1,128}$/i.test(requestId ?? '') ? ` (Vercel ID: ${requestId})` : '';
       const stage = response.headers()['x-resume-proxy-stage'];
-      const diagnostic = /^redis\/(missing_client_ip|upstream_http|invalid_quota_result|request_or_response_failed)(\/[1-5][0-9]{2})?$/.test(stage ?? '')
+      const diagnostic = /^redis\/(upstream_http|invalid_quota_result|request_or_response_failed)(\/[1-5][0-9]{2})?$/.test(stage ?? '')
         ? ` [${stage}]` : '';
       expect(response.status(), `${section} proxy status${suffix}${diagnostic}`).toBe(200);
     }

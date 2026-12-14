@@ -26,8 +26,8 @@ const cases = [
   },
 ];
 
-function projectRequest(authorization = 'Bearer fixture-session') {
-  const headers = { 'Content-Type': 'application/json', 'x-vercel-forwarded-for': '192.0.2.10' };
+function projectRequest(authorization = 'Bearer fixture-session', forwarding = { 'x-vercel-forwarded-for': '192.0.2.10' }) {
+  const headers = { 'Content-Type': 'application/json', ...forwarding };
   if (authorization) headers.Authorization = authorization;
   return new Request('https://app.example.test/api/resume-draft', {
     method: 'POST',
@@ -44,6 +44,7 @@ function mockProxy({
 } = {}) {
   const calls = [];
   const failures = [];
+  const quotas = [];
   const responses = new Map([[identityUrl, identity], [redisUrl, quota], [groqUrl, groq]]);
   const handle = createResumeDraftHandler({
     groqKey: 'fixture-groq',
@@ -52,15 +53,16 @@ function mockProxy({
     supabaseUrl,
     supabaseKey: 'fixture-supabase',
     reportFailure: entry => failures.push(entry),
-    async fetcher(url) {
+    async fetcher(url, options) {
       const address = String(url);
       calls.push(address);
+      if (address === redisUrl) quotas.push(JSON.parse(options.body));
       const response = responses.get(address);
       if (!response) throw new Error(`Unexpected upstream request to ${address}`);
       return response;
     },
   });
-  return { handle, calls, failures };
+  return { handle, calls, failures, quotas };
 }
 
 function groqProjects(projects) {
@@ -129,6 +131,25 @@ test('Прокси возвращает 429 с Retry-After от Redis и не в
   expect(response.headers.get('Retry-After')).toBe('47');
   expect(await response.json()).toEqual({ error: 'rate_limit' });
   expect(calls).toEqual([identityUrl, redisUrl]);
+});
+
+test('Прокси применяет квоту с резервным заголовком IP и без заголовков IP', async () => {
+  const from = '192.0.2.10';
+  const cases = [
+    { forwarding: { 'x-forwarded-for': `${from}, 192.0.2.20` }, address: from },
+    { forwarding: {}, address: 'unknown' },
+  ];
+  for (const { forwarding, address } of cases) {
+    const { handle, calls, quotas } = mockProxy({ quota: Response.json({ result: 47 }) });
+    const response = await handle(projectRequest('Bearer fixture-session', forwarding));
+
+    expect(response.status).toBe(429);
+    expect(calls).toEqual([identityUrl, redisUrl]);
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address));
+    expect(quotas[0].slice(2, 7)).toEqual([
+      4, 'pc:ai:day', 'pc:ai:minute', `pc:ai:ip:${Buffer.from(hash).toString('hex')}`, 'pc:ai:user:fixture-user',
+    ]);
+  }
 });
 
 test('Прокси собирает проекты из исходных фактов выбранных кейсов', async () => {
