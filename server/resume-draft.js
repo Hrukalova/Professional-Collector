@@ -115,7 +115,25 @@ function validateInput(body) {
   ) && unique(body.cases.map(item => item.id));
 }
 
-export function createResumeDraftHandler({ groqKey, redisUrl, redisToken, supabaseUrl, supabaseKey, local = false, fetcher = fetch }) {
+export function createResumeDraftHandler({
+  groqKey, redisUrl, redisToken, supabaseUrl, supabaseKey, local = false, fetcher = fetch, reportFailure = () => {},
+}) {
+  const settings = {
+    GROQ_API_KEY: groqKey,
+    VITE_SUPABASE_URL: supabaseUrl,
+    supabasePublicKey: supabaseKey,
+    ...(!local && { UPSTASH_REDIS_REST_URL: redisUrl, UPSTASH_REDIS_REST_TOKEN: redisToken }),
+  };
+  const missing = Object.keys(settings).filter(name => {
+    const value = settings[name]?.trim();
+    return !value || value === '[SENSITIVE]';
+  });
+
+  function unavailable(stage, reason, details = {}) {
+    reportFailure({ stage, reason, ...details });
+    return reply(503, { error: 'unavailable' });
+  }
+
   return async function resumeDraft(request) {
     if (request.method !== 'POST') return reply(405, { error: 'method' }, { Allow: 'POST' });
     if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
@@ -123,9 +141,7 @@ export function createResumeDraftHandler({ groqKey, redisUrl, redisToken, supaba
     }
     const authorization = request.headers.get('authorization');
     if (!authorization?.startsWith('Bearer ')) return reply(401, { error: 'authentication_required' });
-    if (!groqKey || !supabaseUrl || !supabaseKey || (!local && (!redisUrl || !redisToken))) {
-      return reply(503, { error: 'unavailable' });
-    }
+    if (missing.length) return unavailable('configuration', 'missing_or_placeholder', { settings: missing });
 
     let body;
     try {
@@ -147,19 +163,20 @@ export function createResumeDraftHandler({ groqKey, redisUrl, redisToken, supaba
     }));
 
     const signal = AbortSignal.timeout(12_000);
-    let upstream;
+    let stage = 'supabase_auth';
     try {
       const identity = await fetcher(new URL('/auth/v1/user', supabaseUrl), {
         headers: { apikey: supabaseKey, Authorization: authorization },
         signal,
       });
       if (identity.status === 401 || identity.status === 403) return reply(401, { error: 'authentication_required' });
-      if (!identity.ok) return reply(503, { error: 'unavailable' });
+      if (!identity.ok) return unavailable(stage, 'upstream_http', { upstreamStatus: identity.status });
       const user = await identity.json();
       if (typeof user.id !== 'string' || !user.id) return reply(401, { error: 'authentication_required' });
       if (redisUrl && redisToken) {
+        stage = 'redis';
         const ip = local ? 'local' : request.headers.get('x-vercel-forwarded-for')?.split(',')[0].trim();
-        if (!ip) return reply(503, { error: 'unavailable' });
+        if (!ip) return unavailable(stage, 'missing_client_ip');
         const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip));
         const client = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
         const quota = await fetcher(redisUrl, {
@@ -169,12 +186,13 @@ export function createResumeDraftHandler({ groqKey, redisUrl, redisToken, supaba
             `pc:ai:user:${user.id}`, 80, 4, 6, 6, 86400, 60, 3600, 3600]),
           signal,
         });
-        if (!quota.ok) return reply(503, { error: 'unavailable' });
+        if (!quota.ok) return unavailable(stage, 'upstream_http', { upstreamStatus: quota.status });
         const { result } = await quota.json();
-        if (!Number.isInteger(result) || result < 0) return reply(503, { error: 'unavailable' });
+        if (!Number.isInteger(result) || result < 0) return unavailable(stage, 'invalid_quota_result');
         if (result > 0) return limited(String(result));
       }
-      upstream = await fetcher(GROQ_URL, {
+      stage = 'groq';
+      const upstream = await fetcher(GROQ_URL, {
         method: 'POST',
         headers: { Authorization: `Bearer ${groqKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -194,7 +212,10 @@ export function createResumeDraftHandler({ groqKey, redisUrl, redisToken, supaba
         signal,
       });
       if (upstream.status === 429) return limited(upstream.headers.get('retry-after'));
-      if (!upstream.ok) return reply(502, { error: 'provider_error' });
+      if (!upstream.ok) {
+        reportFailure({ stage, reason: 'upstream_http', upstreamStatus: upstream.status });
+        return reply(502, { error: 'provider_error' });
+      }
       const data = await upstream.json();
       const result = JSON.parse(data.choices?.[0]?.message?.content);
       if (skillsMode) return reply(200, { skills: verifySkills(result, cases) });
@@ -228,8 +249,13 @@ export function createResumeDraftHandler({ groqKey, redisUrl, redisToken, supaba
       });
       return reply(200, { drafts, skills: [...new Set(skills)] });
     } catch {
-      if (signal.aborted) return reply(504, { error: 'timeout' });
-      return reply(upstream ? 502 : 503, { error: upstream ? 'provider_error' : 'unavailable' });
+      if (signal.aborted) {
+        reportFailure({ stage, reason: 'timeout' });
+        return reply(504, { error: 'timeout' });
+      }
+      if (stage !== 'groq') return unavailable(stage, 'request_or_response_failed');
+      reportFailure({ stage, reason: 'request_or_response_failed' });
+      return reply(502, { error: 'provider_error' });
     }
   };
 }

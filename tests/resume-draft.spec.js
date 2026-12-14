@@ -40,15 +40,18 @@ function mockProxy({
   identity = Response.json({ id: 'fixture-user' }),
   quota = Response.json({ result: 0 }),
   groq,
+  redisToken = 'fixture-redis',
 } = {}) {
   const calls = [];
+  const failures = [];
   const responses = new Map([[identityUrl, identity], [redisUrl, quota], [groqUrl, groq]]);
   const handle = createResumeDraftHandler({
     groqKey: 'fixture-groq',
     redisUrl,
-    redisToken: 'fixture-redis',
+    redisToken,
     supabaseUrl,
     supabaseKey: 'fixture-supabase',
+    reportFailure: entry => failures.push(entry),
     async fetcher(url) {
       const address = String(url);
       calls.push(address);
@@ -57,7 +60,7 @@ function mockProxy({
       return response;
     },
   });
-  return { handle, calls };
+  return { handle, calls, failures };
 }
 
 function groqProjects(projects) {
@@ -85,12 +88,35 @@ test('Прокси возвращает 401, если Supabase отклонил 
 });
 
 test('Прокси возвращает 503 и не вызывает Groq при отказе Redis', async () => {
-  const { handle, calls } = mockProxy({ quota: new Response(null, { status: 503 }) });
+  const { handle, calls, failures } = mockProxy({ quota: new Response(null, { status: 503 }) });
   const response = await handle(projectRequest());
 
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: 'unavailable' });
   expect(calls).toEqual([identityUrl, redisUrl]);
+  expect(failures).toEqual([{ stage: 'redis', reason: 'upstream_http', upstreamStatus: 503 }]);
+});
+
+test('Прокси сообщает имя переменной при заглушке Vercel и сохраняет общий ответ клиенту', async () => {
+  const { handle, calls, failures } = mockProxy({ redisToken: '[SENSITIVE]' });
+  const response = await handle(projectRequest());
+
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: 'unavailable' });
+  expect(calls).toEqual([]);
+  expect(failures).toEqual([{
+    stage: 'configuration', reason: 'missing_or_placeholder', settings: ['UPSTASH_REDIS_REST_TOKEN'],
+  }]);
+});
+
+test('Сетевой отказ при вызове Groq отличается от ошибки Redis или Supabase', async () => {
+  const { handle, calls, failures } = mockProxy();
+  const response = await handle(projectRequest());
+
+  expect(response.status).toBe(502);
+  expect(await response.json()).toEqual({ error: 'provider_error' });
+  expect(calls).toEqual([identityUrl, redisUrl, groqUrl]);
+  expect(failures).toEqual([{ stage: 'groq', reason: 'request_or_response_failed' }]);
 });
 
 test('Прокси возвращает 429 с Retry-After от Redis и не вызывает Groq', async () => {

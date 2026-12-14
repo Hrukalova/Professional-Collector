@@ -46,8 +46,11 @@ test('Production: вход, генерация, DOCX и история посл�
     const [skills, projects] = await Promise.all([
       ...responses, page.getByRole('button', { name: 'Предварительный просмотр' }).click(),
     ]);
-    expect(skills.status(), 'Skills proxy status').toBe(200);
-    expect(projects.status(), 'Projects proxy status').toBe(200);
+    for (const [section, response] of [['Skills', skills], ['Projects', projects]]) {
+      const requestId = response.headers()['x-vercel-id'];
+      const suffix = /^[a-z0-9:.-]{1,128}$/i.test(requestId ?? '') ? ` (Vercel ID: ${requestId})` : '';
+      expect(response.status(), `${section} proxy status${suffix}`).toBe(200);
+    }
     const [download, saved] = await Promise.all([
       page.waitForEvent('download'),
       page.waitForResponse(response => response.request() === write?.request, { timeout: 15_000 }),
