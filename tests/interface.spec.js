@@ -30,6 +30,35 @@ test('Welcome, обе темы, hover, переход и сохранение т
   expect(errors).toEqual([]);
 });
 
+test('Кружок переключателя темы остаётся внутри кнопки в обоих состояниях', async ({ page, cloud }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  const toggle = page.getByRole('switch', { name: 'Темная тема' });
+  const gaps = () => toggle.evaluate(button => {
+    const track = button.getBoundingClientRect();
+    const thumb = button.querySelector('[data-slot=switch-thumb]').getBoundingClientRect();
+    return {
+      left: Math.round(thumb.left - track.left),
+      right: Math.round(track.right - thumb.right),
+      top: Math.round(thumb.top - track.top),
+      bottom: Math.round(track.bottom - thumb.bottom),
+    };
+  });
+
+  await expect(toggle).not.toBeChecked();
+  await expect.poll(gaps).toEqual({ left: 6, right: 22, top: 14, bottom: 14 });
+  // Reach the switch using the same focus order as a keyboard user.
+  await page.getByRole('link', { name: 'Как это работает' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(toggle).toBeChecked();
+  await expect.poll(gaps).toEqual({ left: 22, right: 6, top: 14, bottom: 14 });
+  await page.keyboard.press('Space');
+  await expect(toggle).not.toBeChecked();
+  await expect.poll(gaps).toEqual({ left: 6, right: 22, top: 14, bottom: 14 });
+});
+
 test('Кейсы: валидация, создание, тема в форме, сохранение, фильтр, правка и удаление', async ({ page, cloud }) => {
   await page.goto('/');
   await signIn(page);
